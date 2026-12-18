@@ -1,0 +1,40 @@
+{
+  "name": "dsh-plugin-deepedu",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DeepEdu：上传已作答试卷，诊断薄弱点并记账，生成覆盖历史薄弱点的模拟卷",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./skill/SKILL.md": "./skill/SKILL.md",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "lib/*.js",
+    "cordis.patch.yml",
+    "skill",
+    "locale",
+    "README.md",
+    "SPEC.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test tests/host.test.mjs tests/coverage.test.mjs tests/client.smoke.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.0-0 <0.3.0",
+    "node": ">=22"
+  },
+  "license": "MIT"
+}

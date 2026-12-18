@@ -1,0 +1,12 @@
+# Inserted when this bundle is installed into a profile.
+# The row mounts the host half (试卷诊断、薄弱点本、模拟卷路由);
+# its browser half is the package's `dsh.client` entry (lib/client.js).
+- insert:
+    - id: ui-deepedu
+      name: dsh-plugin-deepedu
+      config:
+        maxOutputTokens: 8192
+        timeoutMs: 240000
+        parseConcurrency: 3
+        reviewConfidence: 0.85
+        exampleWeakPointLimit: 3
