@@ -67,14 +67,69 @@ test('apply 注册主面板与侧栏入口', { skip }, async () => {
   assert.equal(sidebar.options.id, 'deepedu')
 })
 
+test('题干把 dfrac 排成分式，结论各自成行', { skip }, async () => {
+  const factory = await loadFactory()
+  const exports = factory(fakeRequire)
+  const html = exports.formulaHtml('已知 $\\odot M$ 的圆心在直线 $y=\\dfrac{1}{2}x+2$ 上，给出下列三个结论：①同时与 $x$ 轴相切；②面积最小值为 $4\\pi$；③点 $(1,0)$ 在圆外。')
+  assert.match(html, /class="de-frac"/)
+  assert.match(html, /<span>1<\/span><span>2<\/span>/)
+  assert.doesNotMatch(html, /dfrac/)
+  assert.match(html, /⊙/)
+  assert.match(html, /π/)
+  assert.match(html, /<br>①/)
+  assert.match(html, /<br>②/)
+  assert.match(html, /<br>③/)
+})
+
+test('学生卷 Word 不含答案，教师卷含答案', { skip }, async () => {
+  const factory = await loadFactory()
+  const exports = factory(fakeRequire)
+  globalThis.document = {
+    createElement() {
+      const node = {
+        textContent: '',
+        querySelectorAll() { return [] },
+      }
+      Object.defineProperty(node, 'innerHTML', {
+        set(value) { node.textContent = String(value).replace(/<[^>]+>/g, '') },
+        get() { return node.textContent },
+      })
+      return node
+    },
+  }
+  const paper = {
+    title: '模拟卷',
+    subject: '数学',
+    grade: '初中',
+    fullScore: 10,
+    durationMin: 30,
+    items: [{ type: 'choice', section: '选择题', stem: '1+1=?', options: ['A. 1', 'B. 2'], answer: 'B', explanation: '加法' }],
+  }
+  const student = new TextDecoder().decode(exports.buildPaperDocx(paper, false))
+  const teacher = new TextDecoder().decode(exports.buildPaperDocx(paper, true))
+  assert.match(student, /学生|模拟卷|1\+1/)
+  assert.doesNotMatch(student, /答案：B/)
+  assert.match(teacher, /答案：B/)
+  assert.match(teacher, /解析：加法/)
+})
+
+test('确认页源码包含配图组件', async () => {
+  const source = await import('node:fs/promises').then((fs) => fs.readFile(new URL('../lib/client.js', import.meta.url), 'utf8'))
+  assert.match(source, /function QuestionFigure/)
+  assert.match(source, /QuestionFigure, \{ paperId: paper && paper.id, question: question \}/)
+})
+
 test('空态面板可静态渲染', { skip }, async () => {
   const factory = await loadFactory()
   const exports = factory(fakeRequire)
-  globalThis.fetch = async () => ({
+  globalThis.fetch = async (path) => ({
     ok: true,
     headers: { get: () => 'application/json' },
-    json: async () => ({ vision: true }),
+    json: async () => (String(path).includes('dashboard')
+      ? { kpis: { wrongTotal: 0 }, subjects: [], review: {}, trend: [], topWeak: [], recent: [], mistakes: [] }
+      : { vision: true }),
   })
   const html = renderToStaticMarkup(React.createElement(exports.DeepEduPanel))
-  assert.match(html, /上传已作答试卷|Upload an answered paper|试卷诊断/)
+  assert.doesNotMatch(html, /学生错题管理工作台|Wrong-question workbench/)
+  assert.match(html, /学习总览|拍照录入/)
 })

@@ -14,6 +14,7 @@
   },
   "files": [
     "lib/*.js",
+    "lib/vendor/*",
     "cordis.patch.yml",
     "skill",
     "locale",
@@ -22,7 +23,7 @@
   ],
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test tests/host.test.mjs tests/coverage.test.mjs tests/client.smoke.mjs"
+    "test": "node --test tests/host.test.mjs tests/coverage.test.mjs tests/parse.test.mjs tests/weakpoints.test.mjs tests/client.smoke.mjs"
   },
   "dsh": {
     "bundle": {

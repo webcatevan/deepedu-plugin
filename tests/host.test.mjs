@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { apply } from '../lib/index.js'
+import { DeepeduStore } from '../lib/storage.js'
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 
@@ -28,8 +29,18 @@ function pageQuestions() {
 function makeModel() {
   const state = { vision: true }
   const llm = {
-    async prepareCall(_route, _signal, prepare) {
-      const model = { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', inputModalities: state.vision ? ['text', 'image'] : ['text'] }
+    listProviders() {
+      return [{ id: 'deepseek-account', name: 'DeepSeek' }]
+    },
+    async listModels() {
+      return [
+        { provider: 'deepseek-account', id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', inputModalities: ['text', 'image'] },
+        { provider: 'deepseek-account', id: 'deepseek-chat', name: 'DeepSeek Chat', inputModalities: ['text'] },
+      ]
+    },
+    async prepareCall(route, _signal, prepare) {
+      const vision = state.vision && route?.model !== 'deepseek-chat'
+      const model = { id: route?.model || 'deepseek-flash', name: route?.model === 'deepseek-chat' ? 'DeepSeek Chat' : 'DeepSeek-V4.1-Flash', inputModalities: vision ? ['text', 'image'] : ['text'] }
       const config = prepare === undefined ? {} : prepare({}, model)
       return {
         config,
@@ -38,7 +49,16 @@ function makeModel() {
           const purpose = options.purpose
           let payload
           if (purpose === 'deepedu-parse') payload = pageQuestions()
-          else if (purpose === 'deepedu-examples') {
+          else if (purpose === 'deepedu-classify') {
+            payload = { items: [
+              { id: 'q2', errorType: 'calculation' },
+              { id: 'q3', errorType: 'concept' },
+              { id: 'q4', errorType: 'blank' },
+              { id: 'q5', errorType: 'steps' },
+              { id: 'q8', errorType: 'misread' },
+            ] }
+          } else if (purpose === 'deepedu-examples') {
+            if (state.failExamples) throw Object.assign(new Error('examples unavailable'), { code: 'model/unavailable' })
             payload = {
               evidence: '原卷相关题目失分',
               examples: [
@@ -48,7 +68,7 @@ function makeModel() {
             }
           } else {
             payload = {
-              stem: `新编题目 ${Math.random().toString(16).slice(2)}，与原题情境不同`,
+              stem: state.emptyMock ? '' : `新编题目 ${Math.random().toString(16).slice(2)}，与原题情境不同`,
               options: [],
               answer: '42',
               explanation: '解析过程',
@@ -57,6 +77,13 @@ function makeModel() {
             }
           }
           return (async function* () {
+            if (state.hang) {
+              await new Promise((_, reject) => {
+                const signal = options.signal
+                if (signal?.aborted) reject(Object.assign(new Error('aborted'), { code: 'job/cancelled' }))
+                else signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { code: 'job/cancelled' })), { once: true })
+              })
+            }
             yield { type: 'text-delta', text: JSON.stringify(payload) }
             yield { type: 'finish', reason: { kind: 'stop' } }
           })()
@@ -129,6 +156,8 @@ after(async () => {
 
 test('注册路由、工具与技能', () => {
   assert.ok(ctx.routes.has('/api/deepedu/config'))
+  assert.ok(ctx.routes.has('/api/deepedu/settings|POST'))
+  assert.ok(ctx.routes.has('/api/deepedu/dashboard'))
   assert.ok(ctx.routes.has('/api/deepedu/papers'))
   assert.equal(ctx.toolMap.has('deepedu__generate_mock'), true)
   assert.equal(ctx.skillList[0].name, 'deepedu')
@@ -153,6 +182,8 @@ test('完整流程：解析、批量确认、诊断、薄弱点合并、出卷�
   const parsed = await callRoute(ctx, '/api/deepedu/parse', 'POST', { paperId })
   const parseJob = await waitJob(ctx, parsed.body.jobId)
   assert.equal(parseJob.status, 'succeeded')
+  const beforeDiagnose = await callRoute(ctx, '/api/deepedu/dashboard', 'GET')
+  assert.equal(beforeDiagnose.body.latestPaperId, null)
 
   const blocked = await callRoute(ctx, '/api/deepedu/diagnose', 'POST', { paperId })
   const blockedJob = await waitJob(ctx, blocked.body.jobId)
@@ -181,6 +212,19 @@ test('完整流程：解析、批量确认、诊断、薄弱点合并、出卷�
   const weak = await callRoute(ctx, '/api/deepedu/weakpoints', 'GET', undefined, '?subject=数学&status=active')
   assert.equal(weak.body.points.length >= 3, true)
 
+  const dash = await callRoute(ctx, '/api/deepedu/dashboard', 'GET')
+  assert.equal(dash.status, 200)
+  assert.equal(dash.body.kpis.wrongTotal, 5)
+  assert.equal(dash.body.recent.length, 5)
+  assert.equal(dash.body.subjects.find((item) => item.name === '数学').count, 5)
+  assert.equal(dash.body.topWeak.length >= 3, true)
+  assert.equal(dash.body.mistakes[0].stem.length > 0, true)
+  assert.equal(dash.body.kpis.reviewed, 0)
+  assert.equal(dash.body.latestPaperId, paperId)
+  assert.equal(after.body.diagnosis.questions.find((question) => question.number === '2').errorType, 'calculation')
+  assert.equal(after.body.diagnosis.weakPoints[0].examples[0].pitfalls.length > 0, true)
+  assert.equal(typeof after.body.diagnosis.weakPoints[0].examples[0].quickCheck.answer, 'string')
+
   const mockStart = await callRoute(ctx, '/api/deepedu/mock', 'POST', { paperId, seed: 'fixed-seed' })
   const mockJob = await waitJob(ctx, mockStart.body.jobId)
   assert.equal(mockJob.status, 'succeeded')
@@ -200,6 +244,75 @@ test('完整流程：解析、批量确认、诊断、薄弱点合并、出卷�
   assert.equal(new Set(names).size, names.length)
 })
 
+test('学习示例失败时仍保存诊断并写入薄弱点本', async () => {
+  const uploaded = await callRoute(ctx, '/api/deepedu/papers', 'POST', {
+    pages: [{ mediaType: 'image/png', data: PNG_BASE64 }],
+    subject: '数学',
+    title: '示例失败卷',
+  })
+  const paperId = uploaded.body.paper.id
+  const parsed = await callRoute(ctx, '/api/deepedu/parse', 'POST', { paperId })
+  await waitJob(ctx, parsed.body.jobId)
+  const bundle = await callRoute(ctx, '/api/deepedu/paper', 'GET', undefined, `?id=${paperId}`)
+  await callRoute(ctx, '/api/deepedu/review', 'POST', {
+    paperId,
+    acceptHighConfidence: true,
+    questions: bundle.body.parse.questions.map((question) => (
+      question.number === '5' ? { ...question, result: 'wrong', reviewed: true } : question
+    )),
+  })
+  model.state.failExamples = true
+  const diagnosed = await callRoute(ctx, '/api/deepedu/diagnose', 'POST', { paperId })
+  const diagJob = await waitJob(ctx, diagnosed.body.jobId)
+  model.state.failExamples = false
+  assert.equal(diagJob.status, 'succeeded')
+  const after = await callRoute(ctx, '/api/deepedu/paper', 'GET', undefined, `?id=${paperId}`)
+  assert.equal(after.body.meta.status, 'diagnosed')
+  assert.equal(after.body.diagnosis.weakPoints.length > 0, true)
+  assert.equal(after.body.diagnosis.weakPoints[0].examplesReady, false)
+  const weak = await callRoute(ctx, '/api/deepedu/weakpoints', 'GET', undefined, '?subject=数学&status=active')
+  assert.equal(weak.body.points.length >= 3, true)
+})
+
+test('模拟卷题目未生成完时保留已诊断状态，并可继续补齐', async () => {
+  const uploaded = await callRoute(ctx, '/api/deepedu/papers', 'POST', {
+    pages: [{ mediaType: 'image/png', data: PNG_BASE64 }],
+    subject: '数学',
+    title: '出卷失败卷',
+  })
+  const paperId = uploaded.body.paper.id
+  const parsed = await callRoute(ctx, '/api/deepedu/parse', 'POST', { paperId })
+  await waitJob(ctx, parsed.body.jobId)
+  const bundle = await callRoute(ctx, '/api/deepedu/paper', 'GET', undefined, `?id=${paperId}`)
+  await callRoute(ctx, '/api/deepedu/review', 'POST', {
+    paperId,
+    acceptHighConfidence: true,
+    questions: bundle.body.parse.questions.map((question) => (
+      question.number === '5' ? { ...question, result: 'wrong', reviewed: true } : question
+    )),
+  })
+  const diagnosed = await callRoute(ctx, '/api/deepedu/diagnose', 'POST', { paperId })
+  await waitJob(ctx, diagnosed.body.jobId)
+
+  model.state.emptyMock = true
+  const mockStart = await callRoute(ctx, '/api/deepedu/mock', 'POST', { paperId, seed: 'empty-seed' })
+  const mockJob = await waitJob(ctx, mockStart.body.jobId)
+  model.state.emptyMock = false
+  assert.equal(mockJob.status, 'failed')
+  assert.equal(mockJob.error.code, 'mock/incomplete')
+  const failed = await callRoute(ctx, '/api/deepedu/paper', 'GET', undefined, `?id=${paperId}`)
+  assert.equal(failed.body.meta.status, 'diagnosed')
+  assert.equal(failed.body.meta.coverage, 0)
+  assert.equal(typeof failed.body.meta.latestMockId, 'string')
+
+  const repaired = await callRoute(ctx, '/api/deepedu/mock/repair', 'POST', { mockId: failed.body.meta.latestMockId })
+  const repairJob = await waitJob(ctx, repaired.body.jobId)
+  assert.equal(repairJob.status, 'succeeded')
+  const ready = await callRoute(ctx, '/api/deepedu/paper', 'GET', undefined, `?id=${paperId}`)
+  assert.equal(ready.body.meta.status, 'ready')
+  assert.equal(ready.body.meta.coverage, 1)
+})
+
 test('无视觉模型时解析失败', async () => {
   model.state.vision = false
   const uploaded = await callRoute(ctx, '/api/deepedu/papers', 'POST', {
@@ -217,4 +330,66 @@ test('工具拒绝 PDF 路径', async () => {
     () => ctx.toolMap.get('deepedu__ingest_paper').execute({ paths: ['/tmp/paper.pdf'] }),
     /PDF/,
   )
+})
+
+test('取消解析会保留已上传页图，删除试卷会回写薄弱点本', async () => {
+  const uploaded = await callRoute(ctx, '/api/deepedu/papers', 'POST', {
+    pages: [{ mediaType: 'image/png', data: PNG_BASE64 }],
+    subject: '数学',
+    title: '待取消',
+  })
+  const paperId = uploaded.body.paper.id
+  model.state.hang = true
+  const parsed = await callRoute(ctx, '/api/deepedu/parse', 'POST', { paperId })
+  await callRoute(ctx, '/api/deepedu/job/cancel', 'POST', { jobId: parsed.body.jobId })
+  const job = await waitJob(ctx, parsed.body.jobId)
+  model.state.hang = false
+  assert.equal(job.status, 'cancelled')
+  let meta
+  for (let i = 0; i < 40; i += 1) {
+    meta = await callRoute(ctx, '/api/deepedu/paper', 'GET', undefined, `?id=${paperId}`)
+    if (meta.body.meta.status === 'uploaded') break
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  assert.equal(meta.body.meta.status, 'uploaded')
+  assert.equal(meta.body.meta.pageCount, 1)
+
+  const removed = await callRoute(ctx, '/api/deepedu/delete', 'POST', { id: paperId })
+  assert.equal(removed.status, 200)
+  const missing = await callRoute(ctx, '/api/deepedu/paper', 'GET', undefined, `?id=${paperId}`)
+  assert.equal(missing.status, 404)
+})
+
+test('个人设置可以改用目录里的其他模型', async () => {
+  const listed = await callRoute(ctx, '/api/deepedu/config', 'GET')
+  assert.equal(listed.status, 200)
+  assert.equal(listed.body.followDefault, true)
+  assert.equal(listed.body.models.some((item) => item.model === 'deepseek-chat'), true)
+  const saved = await callRoute(ctx, '/api/deepedu/settings', 'POST', { provider: 'deepseek-account', model: 'deepseek-chat' })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.body.followDefault, false)
+  assert.equal(saved.body.model.model, 'deepseek-chat')
+  assert.equal(saved.body.vision, false)
+  const missing = await callRoute(ctx, '/api/deepedu/settings', 'POST', { provider: 'deepseek-account', model: 'no-such-model' })
+  assert.equal(missing.status, 400)
+  const restored = await callRoute(ctx, '/api/deepedu/settings', 'POST', { followDefault: true })
+  assert.equal(restored.status, 200)
+  assert.equal(restored.body.followDefault, true)
+  assert.equal(restored.body.model.model, 'deepseek-flash')
+})
+
+test('本地 PDF 资源可以按名称读取', async () => {
+  const asset = await callRoute(ctx, '/api/deepedu/asset', 'GET', undefined, '?name=pdf.min.mjs')
+  assert.equal(asset.status, 200)
+  assert.equal(asset.body.byteLength > 1000, true)
+})
+
+test('并发写同一任务文件不会因临时文件改名失败', async () => {
+  const store = new DeepeduStore(join(root, 'concurrent-jobs'))
+  await store.init()
+  const job = { id: 'j_concurrent', status: 'running', done: 0 }
+  await Promise.all(Array.from({ length: 24 }, (_, index) => store.saveJob({ ...job, done: index })))
+  const saved = await store.readJob('j_concurrent')
+  assert.equal(saved.id, 'j_concurrent')
+  assert.equal(typeof saved.done, 'number')
 })

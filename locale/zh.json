@@ -1,5 +1,13 @@
 {
   "panel": "DeepEdu",
-  "title": "试卷诊断与模拟卷",
-  "upload": "上传已作答的试卷"
+  "subtitle": "智能收集 · 错因分析 · 精准提升",
+  "upload": "拍照录入已作答试卷",
+  "overview": "学习总览",
+  "mistakes": "错题管理",
+  "analysis": "学情分析",
+  "review": "复习计划",
+  "train": "专项训练",
+  "reports": "学习报告",
+  "graph": "知识图谱",
+  "settings": "个人设置"
 }

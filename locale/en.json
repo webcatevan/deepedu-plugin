@@ -1,5 +1,13 @@
 {
   "panel": "DeepEdu",
-  "title": "Paper diagnosis and mock exams",
-  "upload": "Upload an answered paper"
+  "subtitle": "Collect · Diagnose · Improve",
+  "upload": "Upload an answered paper",
+  "overview": "Overview",
+  "mistakes": "Mistakes",
+  "analysis": "Analysis",
+  "review": "Review plan",
+  "train": "Practice",
+  "reports": "Reports",
+  "graph": "Knowledge map",
+  "settings": "Settings"
 }
